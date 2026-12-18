@@ -55,6 +55,14 @@ bool sstvStoreTick(void);
 bool sstvStoreBusy(void);
 void sstvStoreFinish(void); // completes a running save at once
 uint32_t sstvStoreCount(void); // pictures kept
+// Fork: picture viewer. Fills 'slots' (SSTV_STORE_SLOTS long) with the slots holding a picture,
+// newest first, and returns how many there are.
+uint32_t sstvStoreList(uint8_t *slots);
+bool sstvStoreReadHeader(uint32_t slot, sstvStoreHeader_t *h);
+// Reads the whole picture (SSTV_RX_ROWS * SSTV_RX_WIDTH RGB565) of a slot into 'pixels'
+bool sstvStoreReadPixels(uint32_t slot, uint16_t *pixels);
+// Deletes the picture of a slot (its header is cleared, no erase needed)
+bool sstvStoreDelete(uint32_t slot);
 
 #endif
 #endif

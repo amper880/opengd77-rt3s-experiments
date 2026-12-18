@@ -59,6 +59,61 @@ uint32_t sstvStoreCount(void)
 	return n;
 }
 
+uint32_t sstvStoreList(uint8_t *slots)
+{
+	sstvStoreHeader_t h;
+	uint32_t seqs[SSTV_STORE_SLOTS];
+	uint32_t n = 0U;
+
+	for (uint32_t s = 0U; s < SSTV_STORE_SLOTS; s++)
+	{
+		if (readHeader(s, &h))
+		{
+			// insertion sort, newest (highest seq) first
+			uint32_t i = n;
+
+			while ((i > 0U) && (seqs[i - 1U] < h.seq))
+			{
+				seqs[i] = seqs[i - 1U];
+				slots[i] = slots[i - 1U];
+				i--;
+			}
+			seqs[i] = h.seq;
+			slots[i] = (uint8_t)s;
+			n++;
+		}
+	}
+	return n;
+}
+
+bool sstvStoreReadHeader(uint32_t slot, sstvStoreHeader_t *h)
+{
+	return ((slot < SSTV_STORE_SLOTS) && readHeader(slot, h));
+}
+
+bool sstvStoreReadPixels(uint32_t slot, uint16_t *pixels)
+{
+	if ((slot >= SSTV_STORE_SLOTS) || saving)
+	{
+		return false;
+	}
+	return SPI_Flash_read((slotAddress(slot) + SSTV_STORE_PIXELS_OFFSET), (uint8_t *)pixels, (int)PIXEL_BYTES);
+}
+
+bool sstvStoreDelete(uint32_t slot)
+{
+	uint8_t page[PAGE_SIZE];
+
+	if ((slot >= SSTV_STORE_SLOTS) || saving)
+	{
+		return false;
+	}
+	// NOR flash: programming only clears bits, so zeros over the header make the slot invalid
+	// (magic and seq 0) without erasing it. The next save erases the slot as usual.
+	memset(page, 0x00, sizeof(page));
+	return SPI_Flash_writePage(slotAddress(slot), page);
+}
+
 bool sstvStoreBegin(const uint16_t *pixels, uint16_t rows, const char *mode, uint32_t rxFreq, uint32_t utc)
 {
 	sstvStoreHeader_t h;
