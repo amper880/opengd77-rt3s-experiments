@@ -701,7 +701,7 @@ const menuItemNewData_t mainMenuItems[] =
 	{ 195, MENU_GPS		        },
 #endif
 #if defined(HAS_SSTV_MENU)
-	{ 282, MENU_SSTV            },// stringOffset 282 = .sstv field (fork, end of stringsTable_t)
+	// Fork: SSTV receive is on the Decoders screen ('#'), also on the satellite screen ('9') and a quickkey
 	{ MENU_STRING_SSTV_PICTURES, MENU_SSTV_PICTURES },// fork: fixed English name, see menuItemName()
 	{ 284, MENU_EVENT_LOG       },// stringOffset 284 = .event_log field (fork)
 #endif
