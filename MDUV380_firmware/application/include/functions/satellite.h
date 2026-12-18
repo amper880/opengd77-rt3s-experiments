@@ -31,7 +31,7 @@
 #include "user_interface/uiGlobals.h"
 
 #define NUM_SATELLITES 25
-#define NUM_SATELLITE_PREDICTIONS 15
+#define NUM_SATELLITE_PREDICTIONS 10
 #define ADDITION_DATA_SIZE 24
 
 #define deg2rad(deg) M_PI / 180.0 * deg
