@@ -32,6 +32,8 @@ static uint32_t saveSlotAddress;
 static uint32_t saveSector;     // next sector to erase and fill
 static bool saving = false;
 static bool saveOk;          // every erase / program so far succeeded
+static char pendingSatellite[SSTV_STORE_SATELLITE_LEN];
+static char saveSatellite[SSTV_STORE_SATELLITE_LEN];
 
 static uint32_t slotAddress(uint32_t slot)
 {
@@ -57,6 +59,30 @@ uint32_t sstvStoreCount(void)
 		}
 	}
 	return n;
+}
+
+void sstvStoreSetSatellite(const char *name)
+{
+	memset(pendingSatellite, 0, sizeof(pendingSatellite));
+	if (name != NULL)
+	{
+		strncpy(pendingSatellite, name, (sizeof(pendingSatellite) - 1U));
+	}
+}
+
+bool sstvStoreReadSatellite(uint32_t slot, char *buf)
+{
+	if ((slot >= SSTV_STORE_SLOTS) || (SPI_Flash_read((slotAddress(slot) + SSTV_STORE_SATELLITE_OFFSET), (uint8_t *)buf, (int)SSTV_STORE_SATELLITE_LEN) == false))
+	{
+		buf[0] = 0;
+		return false;
+	}
+	buf[SSTV_STORE_SATELLITE_LEN - 1U] = 0;
+	if ((uint8_t)buf[0] == 0xFFU) // saved before the name was kept
+	{
+		buf[0] = 0;
+	}
+	return (buf[0] != 0);
 }
 
 uint32_t sstvStoreList(uint8_t *slots)
@@ -147,6 +173,9 @@ bool sstvStoreBegin(const uint16_t *pixels, uint16_t rows, const char *mode, uin
 		strncpy(saveHeader.mode, mode, (sizeof(saveHeader.mode) - 1U));
 	}
 
+	memcpy(saveSatellite, pendingSatellite, sizeof(saveSatellite));
+	memset(pendingSatellite, 0, sizeof(pendingSatellite));
+
 	saveSlotAddress = slotAddress((newestSlot + 1U) % SSTV_STORE_SLOTS);
 	savePixels = pixels;
 	saveSector = 0U;
@@ -190,6 +219,10 @@ bool sstvStoreTick(void)
 
 		memset(page, 0xFF, sizeof(page));
 		memcpy(page, &saveHeader, sizeof(saveHeader));
+		if (saveSatellite[0] != 0)
+		{
+			memcpy(&page[SSTV_STORE_SATELLITE_OFFSET], saveSatellite, sizeof(saveSatellite));
+		}
 		SPI_Flash_writePage(saveSlotAddress, page);
 	}
 
