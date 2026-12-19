@@ -655,7 +655,17 @@ static void galleryDraw(void)
 		displayThemeApply(THEME_ITEM_FG_HEADER_TEXT, THEME_ITEM_BG_HEADER_TEXT);
 		displayPrintCore(x, ty, line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
 		x = (int16_t)(x + (strlen(line) * 6) + 6);
-		galleryFreqText(h.rxFreq, false, line, sizeof(line));
+		// the satellite (picture received from the satellite screen), else the frequency
+		char sat[SSTV_STORE_SATELLITE_LEN];
+		if (sstvStoreReadSatellite(gallerySlots[galleryIndex], sat))
+		{
+			size_t room = (size_t)(((DISPLAY_SIZE_X - 2) - x) / 6);
+			snprintf(line, sizeof(line), "%.*s", (int)((room < sizeof(line)) ? room : (sizeof(line) - 1U)), sat);
+		}
+		else
+		{
+			galleryFreqText(h.rxFreq, false, line, sizeof(line));
+		}
 		int16_t rx = (int16_t)(DISPLAY_SIZE_X - 2 - (int16_t)(strlen(line) * 6));
 		if (rx >= x)
 		{
@@ -669,7 +679,9 @@ static void galleryDraw(void)
 		const int16_t bx = 6;
 		const int16_t by = (SSTV_STATUS_H + 10);
 		const int16_t bw = (DISPLAY_SIZE_X - 12);
-		const int16_t bh = 76;
+		const int16_t bh = 86;
+		char sat[SSTV_STORE_SATELLITE_LEN];
+		bool hasSat = sstvStoreReadSatellite(gallerySlots[galleryIndex], sat);
 		int16_t y = (by + 4);
 
 		displayThemeApply(THEME_ITEM_FG_DECORATION, THEME_ITEM_BG);
@@ -683,6 +695,9 @@ static void galleryDraw(void)
 		displayPrintCore((bx + 4), y, line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
 		y += 10;
 		galleryFreqText(h.rxFreq, true, line, sizeof(line));
+		displayPrintCore((bx + 4), y, line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+		y += 10;
+		snprintf(line, sizeof(line), "%s", (hasSat ? sat : "No satellite"));
 		displayPrintCore((bx + 4), y, line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
 		y += 10;
 		snprintf(line, sizeof(line), "%s  %u lines", mode, (unsigned)h.rows);
@@ -722,8 +737,16 @@ static void galleryAnnounce(void)
 	galleryTimeText(h.utc, false, line, sizeof(line));
 	voicePromptsAppendString(line);
 	voicePromptsAppendPrompt(PROMPT_SILENCE);
-	galleryFreqText(h.rxFreq, false, line, sizeof(line));
-	voicePromptsAppendString(line);
+	char sat[SSTV_STORE_SATELLITE_LEN];
+	if (sstvStoreReadSatellite(gallerySlots[galleryIndex], sat))
+	{
+		voicePromptsAppendString(sat);
+	}
+	else
+	{
+		galleryFreqText(h.rxFreq, false, line, sizeof(line));
+		voicePromptsAppendString(line);
+	}
 }
 
 static void galleryRefresh(void)
@@ -869,6 +892,7 @@ static void updateScreen(void)
 #if defined(HAS_SSTV_STORE)
 		// Saved right away, from the screen buffer: a key, a new picture or a screen pushed on
 		// top would draw over it if the save were spread over the next ticks
+		sstvStoreSetSatellite(doppler ? menuSatelliteActiveName() : NULL); // shown by the viewer
 		if (((uint32_t)(st.row + 1U) >= SSTV_STORE_MIN_ROWS) &&
 				sstvStoreBegin(&displayGetPrimaryScreenBuffer()[SSTV_Y0 * DISPLAY_SIZE_X], (uint16_t)(st.row + 1U), st.modeName,
 						currentChannelData->rxFreq, uiDataGlobal.dateTimeSecs))
