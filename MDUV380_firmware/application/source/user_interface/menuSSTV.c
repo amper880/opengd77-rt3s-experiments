@@ -71,6 +71,7 @@ static uint32_t customFreq = 0U;           // typed frequency (10 Hz units), 0: 
 static bool entering = false;              // typing a frequency
 static char entry[SSTV_ENTRY_DIGITS + 1U];
 static uint8_t entryLen = 0U;
+static bool sk1Used = false;              // SK1 held for the squelch: its release does not say the state
 
 static uint32_t presetFreq(uint8_t p)
 {
@@ -156,6 +157,16 @@ static void freqText(char *buf, size_t size)
 
 		snprintf(buf, size, "%u.%03u MHz%s%s", (unsigned)mhz, (unsigned)(frac / 100U), ((name != NULL) ? " " : ""), ((name != NULL) ? name : ""));
 	}
+}
+
+// "123\xb0 45\xb0": direction of the satellite (Doppler from the satellite screen only)
+static void azElText(char *buf, size_t size)
+{
+	int az;
+	int el;
+
+	menuSatelliteGetAzEl(&az, &el);
+	snprintf(buf, size, "%d%c %d%c", az, 176, el, 176);
 }
 
 // Back to the channel / VFO the screen was opened on (as the satellite screen does)
@@ -254,6 +265,19 @@ static void drawIdle(const sstvRxStatus_t *st, const aprsRxStatus_t *rx)
 	displayFillRect(0, sy, DISPLAY_SIZE_X, 11, false);
 	int16_t x = (int16_t)(2 + chip(2, (sy + 1), 9, state, colour, THEME_ITEM_BG_HEADER_TEXT) + 4);
 
+	snprintf(line, sizeof(line), "%ddBm", trxGetRSSIdBm(RADIO_DEVICE_PRIMARY));
+	int16_t right = (int16_t)(DISPLAY_SIZE_X - 3 - (int16_t)(strlen(line) * 6));
+	displayThemeApply(THEME_ITEM_FG_DECORATION, THEME_ITEM_BG_HEADER_TEXT);
+	displayPrintCore(right, (sy + 2), line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+
+	if (doppler)
+	{
+		// satellite direction first, the tone / VIS after it when there is room
+		azElText(line, sizeof(line));
+		displayThemeApply(THEME_ITEM_FG_RX_FREQ, THEME_ITEM_BG_HEADER_TEXT);
+		displayPrintCore(x, (sy + 2), line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+		x = (int16_t)(x + (strlen(line) * 6) + 6);
+	}
 	if (st->lastVis)
 	{
 		snprintf(line, sizeof(line), "VIS %u ?", (unsigned)st->lastVis); // not a known mode
@@ -266,11 +290,11 @@ static void drawIdle(const sstvRxStatus_t *st, const aprsRxStatus_t *rx)
 	{
 		line[0] = 0;
 	}
-	displayThemeApply(THEME_ITEM_FG_HEADER_TEXT, THEME_ITEM_BG_HEADER_TEXT);
-	displayPrintCore(x, (sy + 2), line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
-	snprintf(line, sizeof(line), "%ddBm", trxGetRSSIdBm(RADIO_DEVICE_PRIMARY));
-	displayThemeApply(THEME_ITEM_FG_DECORATION, THEME_ITEM_BG_HEADER_TEXT);
-	displayPrintCore((DISPLAY_SIZE_X - 3 - (int16_t)(strlen(line) * 6)), (sy + 2), line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+	if ((x + (int16_t)(strlen(line) * 6) + 4) <= right)
+	{
+		displayThemeApply(THEME_ITEM_FG_HEADER_TEXT, THEME_ITEM_BG_HEADER_TEXT);
+		displayPrintCore(x, (sy + 2), line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+	}
 
 	if ((trxGetMode() != RADIO_MODE_ANALOG) && (entering == false))
 	{
@@ -328,8 +352,12 @@ static void drawPictureBar(const sstvRxStatus_t *st, const aprsRxStatus_t *rx)
 	displayFillRect(0, 0, DISPLAY_SIZE_X, SSTV_STATUS_H, false);
 	int16_t x = (int16_t)(chip(0, 0, SSTV_STATUS_H, state, colour, THEME_ITEM_BG_HEADER_TEXT) + 4);
 
-	displayThemeApply(THEME_ITEM_FG_HEADER_TEXT, THEME_ITEM_BG_HEADER_TEXT);
-	displayPrintCore(x, ((SSTV_STATUS_H - FONT_SIZE_1_HEIGHT) / 2), st->modeName, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+	char azEl[SSTV_CHARS + 1];
+	azEl[0] = 0;
+	if (doppler)
+	{
+		azElText(azEl, sizeof(azEl));
+	}
 
 	if (st->state == SSTV_RX_RECEIVING)
 	{
@@ -349,8 +377,26 @@ static void drawPictureBar(const sstvRxStatus_t *st, const aprsRxStatus_t *rx)
 	{
 		snprintf(line, sizeof(line), "0 NEW");
 	}
+	int16_t ty = ((SSTV_STATUS_H - FONT_SIZE_1_HEIGHT) / 2);
+	int16_t right = (int16_t)(DISPLAY_SIZE_X - 2 - (int16_t)(strlen(line) * 6));
 	displayThemeApply(THEME_ITEM_FG_DECORATION, THEME_ITEM_BG_HEADER_TEXT);
-	displayPrintCore((DISPLAY_SIZE_X - 2 - (int16_t)(strlen(line) * 6)), ((SSTV_STATUS_H - FONT_SIZE_1_HEIGHT) / 2), line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+	displayPrintCore(right, ty, line, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+
+	// mode and satellite direction; when both do not fit, the direction wins (the mode is said on SK1)
+	int16_t modeW = (int16_t)(strlen(st->modeName) * 6);
+	int16_t azElW = (int16_t)(strlen(azEl) * 6);
+	bool showMode = ((azEl[0] == 0) || ((x + modeW + 6 + azElW + 4) <= right));
+	if (showMode)
+	{
+		displayThemeApply(THEME_ITEM_FG_HEADER_TEXT, THEME_ITEM_BG_HEADER_TEXT);
+		displayPrintCore(x, ty, st->modeName, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+		x = (int16_t)(x + modeW + 6);
+	}
+	if ((azEl[0] != 0) && ((x + azElW + 4) <= right))
+	{
+		displayThemeApply(THEME_ITEM_FG_RX_FREQ, THEME_ITEM_BG_HEADER_TEXT);
+		displayPrintCore(x, ty, azEl, FONT_SIZE_1, TEXT_ALIGN_LEFT, false);
+	}
 	displayThemeResetToDefault();
 }
 
@@ -376,7 +422,8 @@ static void drawIdleEmcom(const sstvRxStatus_t *st, const aprsRxStatus_t *rx)
 	int16_t x = (int16_t)(2 + emcomUiChip(2, (EMCOM_UI_STRIP_Y + 2), state, colour, EMCOM_CHIP_SOLID, false) + 3);
 	if (doppler)
 	{
-		x = (int16_t)(x + emcomUiChip(x, (EMCOM_UI_STRIP_Y + 2), "DOPPLER", THEME_ITEM_FG_RX_FREQ, EMCOM_CHIP_OUTLINE, false) + 3);
+		azElText(line, sizeof(line)); // the satellite direction in place of "DOPPLER" (the frequency line says DOP)
+		x = (int16_t)(x + emcomUiChip(x, (EMCOM_UI_STRIP_Y + 2), line, THEME_ITEM_FG_RX_FREQ, EMCOM_CHIP_OUTLINE, false) + 3);
 	}
 	if (st->lastVis)
 	{
@@ -390,9 +437,13 @@ static void drawIdleEmcom(const sstvRxStatus_t *st, const aprsRxStatus_t *rx)
 	{
 		line[0] = 0;
 	}
-	emcomUiText(x, (EMCOM_UI_STRIP_Y + 2), line, FONT_SIZE_1, THEME_ITEM_FG_HEADER_TEXT, false);
-	snprintf(line, sizeof(line), "%ddBm", trxGetRSSIdBm(RADIO_DEVICE_PRIMARY));
-	emcomUiText((DISPLAY_SIZE_X - 3), (EMCOM_UI_STRIP_Y + 2), line, FONT_SIZE_1, THEME_ITEM_FG_DECORATION, true);
+	char level[12];
+	snprintf(level, sizeof(level), "%ddBm", trxGetRSSIdBm(RADIO_DEVICE_PRIMARY));
+	if ((x + (int16_t)(strlen(line) * 6) + 4) <= (DISPLAY_SIZE_X - 3 - (int16_t)(strlen(level) * 6)))
+	{
+		emcomUiText(x, (EMCOM_UI_STRIP_Y + 2), line, FONT_SIZE_1, THEME_ITEM_FG_HEADER_TEXT, false);
+	}
+	emcomUiText((DISPLAY_SIZE_X - 3), (EMCOM_UI_STRIP_Y + 2), level, FONT_SIZE_1, THEME_ITEM_FG_DECORATION, true);
 
 	if ((trxGetMode() != RADIO_MODE_ANALOG) && (entering == false))
 	{
@@ -445,7 +496,7 @@ static void drawPictureBarEmcom(const sstvRxStatus_t *st, const aprsRxStatus_t *
 
 	if (doppler)
 	{
-		snprintf(middle, sizeof(middle), "DOPPLER");
+		azElText(middle, sizeof(middle)); // the satellite direction
 		middleColour = THEME_ITEM_FG_RX_FREQ;
 	}
 	else
@@ -479,9 +530,14 @@ static void drawPictureBarEmcom(const sstvRxStatus_t *st, const aprsRxStatus_t *
 	displayThemeApply(THEME_ITEM_BG_HEADER_TEXT, THEME_ITEM_BG);
 	displayFillRect(0, 0, DISPLAY_SIZE_X, SSTV_STATUS_H, false);
 	int16_t x = (int16_t)(chip(0, 0, SSTV_STATUS_H, state, colour, THEME_ITEM_BG_HEADER_TEXT) + 4);
-	x = (int16_t)(x + emcomUiText(x, ty, st->modeName, FONT_SIZE_1, THEME_ITEM_FG_HEADER_TEXT, false) + 6);
-
 	int16_t rw = (int16_t)(strlen(right) * 6);
+
+	// with the Doppler the satellite direction wins over the mode when both do not fit (the mode is said on SK1)
+	if ((doppler == false) || (savedPicture) ||
+			((x + (int16_t)(strlen(st->modeName) * 6) + 6 + (int16_t)(strlen(middle) * 6) + 6) <= (DISPLAY_SIZE_X - 4 - rw)))
+	{
+		x = (int16_t)(x + emcomUiText(x, ty, st->modeName, FONT_SIZE_1, THEME_ITEM_FG_HEADER_TEXT, false) + 6);
+	}
 	if (st->state == SSTV_RX_RECEIVING)
 	{
 		// progress: a block filling up behind "row/120" (no line near the other text or over the picture),
@@ -946,6 +1002,7 @@ static void exitCallback(void *data)
 #endif
 	aprsRxSetSstv(false, NULL);
 	aprsRxSetMonitor(false);
+	sk1Used = false;
 	if ((doppler == false) && (preset != 0U))
 	{
 		restoreChannel();
@@ -1072,6 +1129,28 @@ menuStatus_t menuSSTV(uiEvent_t *ev, bool isFirstRun)
 
 	if (ev->hasEvent)
 	{
+		if ((ev->events & BUTTON_EVENT) && (BUTTONCHECK_DOWN(ev, BUTTON_SK1) == 0) && sk1Used)
+		{
+			sk1Used = false; // SK1 released after setting the squelch
+			if (BUTTONCHECK_SHORTUP(ev, BUTTON_SK1))
+			{
+				return MENU_STATUS_SUCCESS;
+			}
+		}
+
+		// Fork: SK1 + LEFT / RIGHT (the rotary on the RT3S) sets the FM squelch, as on the satellite screen
+		if ((ev->events & KEY_EVENT) && (ev->keys.event & KEY_MOD_PRESS) &&
+				BUTTONCHECK_DOWN(ev, BUTTON_SK1) && (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0) &&
+				((ev->keys.key == KEY_LEFT) || (ev->keys.key == KEY_RIGHT) ||
+						(ev->keys.key == KEY_ROTARY_DECREMENT) || (ev->keys.key == KEY_ROTARY_INCREMENT)))
+		{
+			sk1Used = true;
+			trxStepAnalogSquelch((((ev->keys.key == KEY_RIGHT) || (ev->keys.key == KEY_ROTARY_INCREMENT)) ? +1 : -1));
+			announceItem(PROMPT_SQUENCE_SQUELCH, PROMPT_THRESHOLD_3);
+			uiNotificationShow(NOTIFICATION_TYPE_SQUELCH, NOTIFICATION_ID_SQUELCH, 1000, NULL, true);
+			return MENU_STATUS_SUCCESS;
+		}
+
 		if ((ev->events & BUTTON_EVENT) && BUTTONCHECK_SHORTUP(ev, BUTTON_SK1) && (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0) &&
 				(ev->keys.key == 0) && (nonVolatileSettings.audioPromptMode >= AUDIO_PROMPT_MODE_VOICE_THRESHOLD))
 		{
