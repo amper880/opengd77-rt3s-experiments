@@ -1147,12 +1147,12 @@ menuStatus_t menuSSTV(uiEvent_t *ev, bool isFirstRun)
 				hasPicture = false; // a finished picture is already in the flash
 				updateScreen();
 			}
-#if defined(HAS_SSTV_STORE)
 			else if (fromDecoders && KEYCHECK_SHORTUP(ev->keys, KEY_HASH) && (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0))
 			{
 				menuSystemPopPreviousMenu(); // next decoder (DTMF) on the Decoders screen
 				return MENU_STATUS_SUCCESS;
 			}
+#if defined(HAS_SSTV_STORE)
 			else if (KEYCHECK_SHORTUP(ev->keys, KEY_STAR) && (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0))
 			{
 				galleryStandalone = false;
