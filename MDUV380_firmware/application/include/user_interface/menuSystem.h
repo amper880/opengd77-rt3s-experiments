@@ -175,6 +175,7 @@ typedef struct
 #define MENU_STRING_NET_CONTROL   (-2)
 #define MENU_STRING_DECODERS      (-3)
 #define MENU_STRING_DMR_SMS       (-4)
+#define MENU_STRING_SSTV_PICTURES (-5)
 const char *menuItemName(const menuItemNewData_t *item);  // NULL: no name
 void menuItemNamePrompt(const menuItemNewData_t *item);   // voice prompt of the name
 
@@ -264,6 +265,7 @@ void menuSatelliteSetFullReload(void);
 bool menuSatelliteDopplerAvailable(void);
 void menuSatelliteDopplerTick(void); // once a second
 const char *menuSatelliteActiveName(void);
+void menuSatelliteGetAzEl(int *azimuth, int *elevation); // of the last Doppler retune, in degrees
 CodeplugChannel_t *menuSatelliteBorrowChannelData(void); // only while the satellite screen is not on the menu stack
 void menuSystemMenuIncrement(int32_t *O, int32_t M);
 void menuSystemMenuDecrement(int32_t *O, int32_t M);
@@ -357,6 +359,7 @@ enum MENU_SCREENS
 	MENU_SKED,// Fork: comms schedule reminders
 	MENU_DECODERS,// Fork: DTMF / CW / STQC decoders
 	MENU_DMR_SMS,// Fork: DMR SMS inbox
+	MENU_SSTV_PICTURES,// Fork: SSTV pictures saved in the flash (no quickkey: ID above 31)
 #endif
 	// *** Add new menus to be accessed using quickkey (ID: 0..31) above this line ***
 	UI_MESSAGE_BOX,
@@ -529,6 +532,7 @@ menuStatus_t menuTxScreen(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuRSSIScreen(uiEvent_t *event, bool isFirstRun);
 #if defined(HAS_SSTV_MENU)
 menuStatus_t menuSSTV(uiEvent_t *event, bool isFirstRun);
+menuStatus_t menuSSTVPictures(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuAPRSRx(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuEventLog(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuPACE(uiEvent_t *event, bool isFirstRun);
