@@ -7,11 +7,11 @@
  * deletes, RED drops it); it joins the UP / DOWN presets until power off. Opened from a satellite (satellite screen, '9') it keeps the
  * Doppler retune of that satellite running.
  * The RX audio goes to the SSTV decoder (functions/sstvRx.c), the mode comes
- * from the VIS header and the picture (160 x 120) is drawn line by line under
+ * from the VIS header (or the sync pulses) and the picture (160 x 120) is drawn line by line under
  * a one line status bar. Every complete picture is saved to the flash
  * (functions/sstvStore.h, 8 newest kept, read by the web tools) at once,
  * before anything can draw over it (about half a second). '0' clears
- * and waits for the next VIS, GREEN / RED leave. APRS / DTMF / CW decoding is
+ * and waits for a picture, GREEN / RED leave. APRS / DTMF / CW decoding is
  * paused meanwhile (the SSTV decoder borrows their memory), and so are the
  * APRS beacons and message replies.
  *
@@ -922,6 +922,28 @@ static bool galleryKey(uiEvent_t *ev)
 }
 #endif
 
+// Everything under the last picture row that is in
+static void clearRowsAfter(uint16_t row)
+{
+	if (row < (SSTV_RX_ROWS - 1U))
+	{
+		int16_t y = (int16_t)(SSTV_Y0 + row + 1);
+
+		displayThemeApply(THEME_ITEM_FG_DEFAULT, THEME_ITEM_BG);
+		displayFillRect(0, y, DISPLAY_SIZE_X, (int16_t)(DISPLAY_SIZE_Y - y), true);
+		displayThemeResetToDefault();
+	}
+}
+
+// A prompt would pause the decoder in the next picture
+static bool nextPictureStarted(void)
+{
+	sstvRxStatus_t st;
+
+	sstvRxGetStatus(&st);
+	return (st.state == SSTV_RX_RECEIVING);
+}
+
 static void updateScreen(void)
 {
 	sstvRxStatus_t st;
@@ -932,13 +954,15 @@ static void updateScreen(void)
 
 	bool finished = ((st.state == SSTV_RX_DONE) && (lastState == SSTV_RX_RECEIVING));
 
-	// a new picture starts: the whole screen goes to the picture
+	// a new picture starts: the whole screen goes to the picture (its first rows may be in already)
 	if ((st.state == SSTV_RX_RECEIVING) && (lastState != SSTV_RX_RECEIVING))
 	{
-		displayThemeApply(THEME_ITEM_FG_DEFAULT, THEME_ITEM_BG);
-		displayFillRect(0, 0, DISPLAY_SIZE_X, DISPLAY_SIZE_Y, true);
-		displayThemeResetToDefault();
+		clearRowsAfter(st.row);
 		hasPicture = true;
+	}
+	if (finished)
+	{
+		clearRowsAfter(st.row); // signal lost: only noise below
 	}
 	if ((st.state == SSTV_RX_DONE) && (lastState == SSTV_RX_RECEIVING))
 	{
@@ -966,6 +990,10 @@ static void updateScreen(void)
 		savedPicture = false;
 	}
 	lastState = st.state;
+	if (st.state == SSTV_RX_DONE)
+	{
+		sstvRxFinishedTaken();
+	}
 
 	if (hasPicture && (entering == false))
 	{
@@ -977,7 +1005,7 @@ static void updateScreen(void)
 	}
 	displayRender();
 
-	if (finished && (voicePromptsIsPlaying() == false)) // the picture is in: "<mode> DONE"
+	if (finished && (voicePromptsIsPlaying() == false) && (nextPictureStarted() == false)) // the picture is in: "<mode> DONE"
 	{
 		announce(false);
 		voicePromptsPlay();

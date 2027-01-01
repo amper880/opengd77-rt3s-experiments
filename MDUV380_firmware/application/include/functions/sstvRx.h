@@ -2,10 +2,12 @@
  * Fork: SSTV receive on the 8 kHz FM RX audio.
  *
  * Hardware independent (also compiled on the host for the offline tests).
- * Quadrature FM demodulator (1900 Hz centre), VIS header detection, then the
- * picture is sampled line by line with a mode table, re-timed on every sync
- * pulse. The picture is scaled to SSTV_RX_WIDTH x SSTV_RX_ROWS and delivered
- * pixel by pixel to a callback (on the radio from the I2S DMA interrupt).
+ * Quadrature FM demodulator (1900 Hz centre), then the picture is sampled line
+ * by line with a mode table, re-timed on every sync pulse. The mode comes from
+ * the VIS header, or when that was missed from the spacing of the sync pulses.
+ * During a dropout the line clock runs on and the syncs re-align it afterwards.
+ * The picture is scaled to SSTV_RX_WIDTH x SSTV_RX_ROWS and delivered pixel by
+ * pixel to a callback (on the radio from the I2S DMA interrupt).
  *
  * Modes: Robot 36 / 72, Martin M1 / M2, Scottie S1 / S2, PD 90 / 120 / 180.
  *
@@ -24,9 +26,9 @@
 
 typedef enum
 {
-	SSTV_RX_IDLE = 0,    // waiting for a VIS header
+	SSTV_RX_IDLE = 0,    // waiting for a picture
 	SSTV_RX_RECEIVING,
-	SSTV_RX_DONE         // picture complete (or signal lost), waiting for the next VIS
+	SSTV_RX_DONE         // picture complete (or signal lost), waiting for the next one
 } sstvRxState_t;
 
 typedef void (*sstvRxPixelCallback_t)(uint16_t x, uint16_t row, uint8_t r, uint8_t g, uint8_t b);
@@ -43,7 +45,10 @@ typedef struct
 // 'scratch' must hold SSTV_RX_SCRATCH_SIZE bytes, it is only used while the decoder runs.
 void sstvRxInit(uint8_t *scratch, sstvRxPixelCallback_t pixelCallback);
 void sstvRxProcess(const int16_t *samples, uint32_t count, uint32_t stride);
+void sstvRxSkip(uint32_t samples); // the audio was paused for this long
 void sstvRxGetStatus(sstvRxStatus_t *status);
-void sstvRxRestart(void); // back to waiting for a VIS header
+// A finished picture is reported (SSTV_RX_DONE) until this call, even if the next one has started
+void sstvRxFinishedTaken(void);
+void sstvRxRestart(void); // back to waiting for a picture
 
 #endif

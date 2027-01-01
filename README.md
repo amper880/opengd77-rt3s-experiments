@@ -693,10 +693,14 @@ view number, status strip, key bar):
 
 Picture receive on FM: Robot 36/72, Martin M1/M2, Scottie S1/S2,
 PD 90/120/180 (the ISS uses PD 120 on 145.800). The mode comes from the VIS
-header, every line is re-timed on its sync pulse, the picture is scaled to
+header, or when that was missed from the spacing of the sync pulses (the
+picture then starts 1-3 s after the signal, drawn from the top of the
+screen). Every line is re-timed on its sync pulse; after a dropout the
+picture goes on in the right place, it is ended when no sync was found for
+30 s. The picture is scaled to
 160x120 and drawn as it arrives under a status line (mode, line, audio
-frequency). `0` clears and waits for the next picture, `GREEN` / `RED`
-leave; also available as a quickkey. While the screen is open APRS / DTMF /
+frequency). `0` clears and starts over (a picture still being sent is
+picked up again from there), `GREEN` / `RED` leave; also available as a quickkey. While the screen is open APRS / DTMF /
 CW decoding is paused (the SSTV decoder borrows their memory), and so are
 APRS beacons and message replies.
 

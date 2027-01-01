@@ -16,8 +16,17 @@
 #define F_WHITE         2300.0f
 #define FIR_TAPS        31U
 #define MAX_SEGMENTS    12U
-#define SYNC_TOLERANCE  0.04f    // fraction of a scan unit
-#define MAX_LOST_SYNCS  10U
+#define SYNC_TOLERANCE  0.04f    // fraction of a scan unit, until the first sync is found
+#define SYNC_TOL_MIN    MS(1.0f) // then: jitter of a sync end in noise, plus the clock difference
+#define SYNC_TOL_SKEW   0.004f   // of the two sides since the last sync (fraction of that time)
+#define LOST_TIMEOUT    ((uint32_t)MS(30000.0f)) // no sync for this long: the signal is gone
+#define LOST_UNITS      10U      // no sync for this many scan units: what was drawn since is noise
+
+// Sync pulse train (pictures without a VIS, and re-alignment after a dropout)
+#define NUM_PULSES      24U
+#define TRAIN_START     4U       // pulses in step that start a picture
+#define TRAIN_RESYNC    3U       // pulses in step that re-align the picture being received
+#define TRAIN_LOW_MAX   0.06f    // part of the time between two syncs that may be below the sync threshold
 
 typedef enum
 {
@@ -112,6 +121,13 @@ typedef enum
 	VIS_BITS
 } visState_t;
 
+typedef struct
+{
+	uint32_t end;      // sample clock at the end of the pulse
+	uint32_t lowTotal; // samples below the sync threshold up to here, this pulse included
+	uint32_t len;      // samples
+} syncPulse_t;
+
 static struct
 {
 	sstvRxPixelCallback_t pixelCallback;
@@ -140,6 +156,14 @@ static struct
 	uint8_t  visBitCount;
 	uint8_t  lastVis;
 
+	// sync pulses, newest at pulseHead - 1
+	uint32_t clock;                 // samples since the start
+	uint32_t lowRun;                // samples below the sync threshold in a row
+	uint32_t lowTotal;              // all samples below the sync threshold
+	syncPulse_t pulses[NUM_PULSES];
+	uint32_t pulseHead;
+	uint32_t pulseCount;
+
 	// picture
 	const sstvMode_t *mode;
 	float    segEnd[MAX_SEGMENTS];  // samples from the unit start
@@ -149,9 +173,9 @@ static struct
 	uint32_t seg;
 	uint32_t unit;
 	uint32_t units;
-	uint32_t lostSyncs;
-	bool     syncSeenThisUnit;
-	uint32_t lowRun;                // samples below the sync threshold
+	uint32_t lastSync;              // sample clock of the last sync in step
+	bool     locked;                // at least one sync found in this picture
+	int32_t  goodRow;               // last row at that sync
 	int32_t  pixel;                 // pixel being accumulated in the current segment
 	float    pixAcc;
 	uint32_t pixN;
@@ -159,6 +183,11 @@ static struct
 	float    sepAcc;                // Robot 36: separator tone, tells R-Y (1500 Hz) from B-Y (2300 Hz)
 	uint32_t sepN;
 	bool     robotOdd;
+
+	// picture finished, not taken by the main loop yet
+	volatile bool finished;
+	const sstvMode_t *finishedMode;
+	int32_t  finishedRow;
 } sstv;
 
 static uint8_t freqToValue(float f)
@@ -182,6 +211,8 @@ void sstvRxRestart(void)
 	sstv.mode = NULL;
 	sstv.lastRow = -1;
 	sstv.lastVis = 0;
+	sstv.pulseCount = 0;
+	sstv.finished = false;
 }
 
 void sstvRxInit(uint8_t *scratch, sstvRxPixelCallback_t pixelCallback)
@@ -204,11 +235,21 @@ void sstvRxInit(uint8_t *scratch, sstvRxPixelCallback_t pixelCallback)
 
 void sstvRxGetStatus(sstvRxStatus_t *status)
 {
-	status->state = sstv.state;
-	status->modeName = (sstv.mode ? sstv.mode->name : "");
-	status->row = (uint16_t)((sstv.lastRow < 0) ? 0 : sstv.lastRow);
+	// A finished picture is reported until sstvRxFinishedTaken(), even if the next one has started
+	bool finished = sstv.finished;
+	const sstvMode_t *mode = (finished ? sstv.finishedMode : sstv.mode);
+	int32_t row = (finished ? sstv.finishedRow : sstv.lastRow);
+
+	status->state = (finished ? SSTV_RX_DONE : sstv.state);
+	status->modeName = (mode ? mode->name : "");
+	status->row = (uint16_t)((row < 0) ? 0 : row);
 	status->freqHz = ((sstv.level > 50.0f) ? (uint16_t)sstv.freqSmooth : 0U);
 	status->lastVis = sstv.lastVis;
+}
+
+void sstvRxFinishedTaken(void)
+{
+	sstv.finished = false;
 }
 
 // --- picture ---------------------------------------------------------------------
@@ -234,14 +275,33 @@ static void startMode(const sstvMode_t *m)
 	sstv.pos = 0.0f;
 	sstv.seg = 0;
 	sstv.pixel = -1;
-	sstv.lostSyncs = 0;
-	sstv.syncSeenThisUnit = true;
+	sstv.pixAcc = 0.0f;
+	sstv.pixN = 0;
+	sstv.sepAcc = 0.0f;
+	sstv.sepN = 0;
+	sstv.lastSync = sstv.clock;
+	sstv.locked = false;
 	sstv.lastRow = -1;
+	sstv.goodRow = -1;
 	for (uint32_t i = 0; i < 4; i++)
 	{
 		memset(sstv.chan[i], ((m->colour == COLOUR_YUV) && (i >= 2)) ? 128 : 0, SSTV_RX_WIDTH);
 	}
 	sstv.state = SSTV_RX_RECEIVING;
+}
+
+// The picture is complete, or its signal is gone
+static void finishPicture(void)
+{
+	if ((float)(sstv.clock - sstv.lastSync) > (sstv.unitLen * (float)LOST_UNITS))
+	{
+		sstv.lastRow = sstv.goodRow; // only noise was drawn since
+	}
+	sstv.finishedMode = sstv.mode;
+	sstv.finishedRow = sstv.lastRow;
+	sstv.finished = true;
+	sstv.state = SSTV_RX_DONE;
+	sstv.pulseCount = 0; // these syncs must not start another picture
 }
 
 static uint8_t *segBuffer(uint8_t type)
@@ -325,22 +385,10 @@ static void unitEnd(void)
 		emitLine(sstv.unit, sstv.chan[0]);
 	}
 
-	if (sstv.syncSeenThisUnit == false)
-	{
-		sstv.lostSyncs++;
-	}
-	else
-	{
-		sstv.lostSyncs = 0;
-	}
-	sstv.syncSeenThisUnit = false;
-
 	sstv.unit++;
-	if ((sstv.unit >= sstv.units) || (sstv.lostSyncs >= MAX_LOST_SYNCS))
+	if ((sstv.unit >= sstv.units) || ((sstv.clock - sstv.lastSync) >= LOST_TIMEOUT))
 	{
-		sstv.state = SSTV_RX_DONE;
-		sstv.visState = VIS_LEADER;
-		sstv.visRun = 0;
+		finishPicture();
 	}
 }
 
@@ -360,47 +408,205 @@ static void flushPixel(void)
 	sstv.pixN = 0;
 }
 
-static void pictureSample(float f, float fSync)
+static bool pulseFits(const sstvMode_t *m, uint32_t len)
 {
-	const sstvMode_t *m = sstv.mode;
+	float syncLen = MS(m->syncMs);
 
-	// Sync tracking: a low run of about the sync length re-times the unit clock
+	return ((len >= (uint32_t)(syncLen * 0.6f)) && (len <= (uint32_t)(syncLen * 1.6f)));
+}
+
+static const syncPulse_t *pulseGet(uint32_t age) // 0 = newest
+{
+	return &sstv.pulses[(sstv.pulseHead + NUM_PULSES - 1U - age) % NUM_PULSES];
+}
+
+static float modePeriod(const sstvMode_t *m)
+{
+	float ms = 0.0f;
+
+	for (uint32_t i = 0; i < m->numSegments; i++)
+	{
+		ms += m->seg[i].ms;
+	}
+	return MS(ms);
+}
+
+// Does the newest pulse end a train of 'needed' sync pulses of this mode? One may be missing.
+// Between two syncs there is only picture (1500 Hz and up), which tells them from speech, noise
+// and packet radio, where short low tones are everywhere.
+static bool syncTrain(const sstvMode_t *m, uint32_t needed)
+{
+	const syncPulse_t *last = pulseGet(0);
+	float period = modePeriod(m);
+	uint32_t found = 1;
+	uint32_t step = 1;       // periods back to the sync looked for
+	bool missing = false;
+	uint32_t age = 1;
+
+	if (pulseFits(m, last->len) == false)
+	{
+		return false;
+	}
+
+	while (found < needed)
+	{
+		const syncPulse_t *p = NULL;
+		float gap = (period * (float)step);
+
+		for (; age < sstv.pulseCount; age++)
+		{
+			const syncPulse_t *q = pulseGet(age);
+			float d = ((float)(last->end - q->end) - gap);
+			float tol = (SYNC_TOL_MIN + (gap * SYNC_TOL_SKEW));
+
+			if (d > tol)
+			{
+				break; // older than the expected one
+			}
+			if ((d >= -tol) && pulseFits(m, q->len))
+			{
+				p = q;
+				break;
+			}
+		}
+
+		if (p == NULL)
+		{
+			if ((age >= sstv.pulseCount) || missing)
+			{
+				return false;
+			}
+			missing = true;
+			step = 2;
+			continue;
+		}
+		if ((float)(last->lowTotal - last->len - p->lowTotal) > ((gap * TRAIN_LOW_MAX) + ((step > 1U) ? MS(m->syncMs) : 0.0f)))
+		{
+			return false;
+		}
+		last = p;
+		step = 1;
+		found++;
+		age++;
+	}
+	return true;
+}
+
+// Follows the samples below the sync threshold, returns the length of a pulse that has just ended or 0
+static uint32_t syncPulseSample(float fSync)
+{
+	uint32_t len = 0;
+
 	if (fSync < F_SYNC_THRESH)
 	{
 		sstv.lowRun++;
+		sstv.lowTotal++;
 	}
-	else
+	else if (sstv.lowRun > 0U)
 	{
-		float syncLen = MS(m->syncMs);
-
-		if ((sstv.lowRun >= (uint32_t)(syncLen * 0.6f)) && (sstv.lowRun <= (uint32_t)(syncLen * 1.6f)))
+		if ((sstv.lowRun >= (uint32_t)MS(2.5f)) && (sstv.lowRun <= (uint32_t)MS(35.0f))) // the shortest / longest sync of all modes
 		{
-			float tol = (sstv.unitLen * SYNC_TOLERANCE);
+			syncPulse_t *p = &sstv.pulses[sstv.pulseHead];
 
-			if (fabsf(sstv.pos - (sstv.unitLen + sstv.syncEnd)) < tol)
+			len = sstv.lowRun;
+			p->end = sstv.clock;
+			p->len = len;
+			p->lowTotal = sstv.lowTotal;
+			sstv.pulseHead = ((sstv.pulseHead + 1U) % NUM_PULSES);
+			if (sstv.pulseCount < NUM_PULSES)
 			{
-				// end of the unit not reached yet (we are slower than the sender)
-				flushPixel();
-				unitEnd();
-				if (sstv.state != SSTV_RX_RECEIVING)
-				{
-					sstv.lowRun = 0;
-					return;
-				}
-				sstv.pos = sstv.syncEnd;
-				sstv.seg = 0;
-				sstv.syncSeenThisUnit = true;
-			}
-			else if (fabsf(sstv.pos - sstv.syncEnd) < tol)
-			{
-				flushPixel();
-				sstv.pos = sstv.syncEnd;
-				sstv.seg = 0; // re-found below
-				sstv.syncSeenThisUnit = true;
+				sstv.pulseCount++;
 			}
 		}
 		sstv.lowRun = 0;
 	}
+	return len;
+}
+
+// No picture running: syncs in step with a mode start one, without a VIS (its start was missed)
+static void trainStart(void)
+{
+	for (uint32_t i = 0; i < NUM_MODES; i++)
+	{
+		if (syncTrain(&modes[i], TRAIN_START))
+		{
+			startMode(&modes[i]);
+			sstv.pos = sstv.syncEnd;
+			sstv.locked = true;
+			sstv.lastVis = 0;
+			return;
+		}
+	}
+}
+
+// Re-times the unit clock: a sync ends now
+static void pictureSync(void)
+{
+	flushPixel();
+	if ((sstv.pos - sstv.syncEnd) > (sstv.unitLen * 0.5f))
+	{
+		// end of the unit not reached yet (we are slower than the sender)
+		unitEnd();
+		if (sstv.state != SSTV_RX_RECEIVING)
+		{
+			return;
+		}
+	}
+	sstv.pos = sstv.syncEnd;
+	sstv.seg = 0; // re-found by pictureSample()
+	sstv.lastSync = sstv.clock;
+	sstv.locked = true;
+	sstv.goodRow = sstv.lastRow;
+}
+
+static void picturePulse(uint32_t len)
+{
+	const sstvMode_t *m = sstv.mode;
+	float lost = (float)(sstv.clock - sstv.lastSync);
+
+	if (pulseFits(m, len))
+	{
+		float d = (sstv.pos - sstv.syncEnd);
+		float tol = (sstv.unitLen * SYNC_TOLERANCE);
+
+		if (sstv.locked)
+		{
+			tol = fminf(tol, (SYNC_TOL_MIN + (lost * SYNC_TOL_SKEW)));
+		}
+		if ((fabsf(d) < tol) || (fabsf(d - sstv.unitLen) < tol))
+		{
+			pictureSync();
+			return;
+		}
+	}
+
+	if (lost < (sstv.unitLen * 2.5f))
+	{
+		return;
+	}
+
+	// After a dropout the syncs may come back anywhere (audio paused, clocks apart)
+	if (syncTrain(m, TRAIN_RESYNC))
+	{
+		pictureSync();
+		return;
+	}
+
+	// ... or those of another picture, in another mode
+	for (uint32_t i = 0; i < NUM_MODES; i++)
+	{
+		// Robot 72 has every second sync of Robot 36
+		if ((&modes[i] != m) && ((m->vis != 8U) || (modes[i].vis != 12U)) && syncTrain(&modes[i], TRAIN_START))
+		{
+			finishPicture(); // the next syncs start the new one
+			return;
+		}
+	}
+}
+
+static void pictureSample(float f)
+{
+	const sstvMode_t *m = sstv.mode;
 
 	// Segment / pixel bookkeeping
 	while ((sstv.seg < m->numSegments) && (sstv.pos >= sstv.segEnd[sstv.seg]))
@@ -536,6 +742,13 @@ static void visSample(float f)
 					break;
 				}
 
+				if ((sstv.visBitCount == 0U) && (sstv.state == SSTV_RX_RECEIVING))
+				{
+					// A new header while the end of the last picture was missed: finished now, so that
+					// the main loop can save it before the new one is drawn
+					finishPicture();
+				}
+
 				if (sstv.visBitCount < 7U)
 				{
 					sstv.visBits |= (uint8_t)((one ? 1U : 0U) << sstv.visBitCount);
@@ -622,13 +835,45 @@ void sstvRxProcess(const int16_t *samples, uint32_t count, uint32_t stride)
 		sstv.freqSmooth += (0.01f * (f - sstv.freqSmooth));
 		sstv.freqFast += (F_SMOOTH_K * (f - sstv.freqFast));
 
+		sstv.clock++;
+		visSample(sstv.freqFast); // also during a picture: its end may have been missed
+
+		uint32_t pulse = syncPulseSample(sstv.freqFast);
+		if (pulse > 0U)
+		{
+			if (sstv.state == SSTV_RX_RECEIVING)
+			{
+				picturePulse(pulse);
+			}
+			else if (sstv.visState != VIS_BITS)
+			{
+				trainStart();
+			}
+		}
 		if (sstv.state == SSTV_RX_RECEIVING)
 		{
-			pictureSample(f, sstv.freqFast);
+			pictureSample(f);
 		}
-		else
+	}
+}
+
+// The audio was paused (a beep or a voice prompt took the I2S over): the sender went on
+void sstvRxSkip(uint32_t samples)
+{
+	sstv.clock += samples;
+	sstv.lowRun = 0;
+	sstv.visState = VIS_LEADER;
+	sstv.visRun = 0;
+	sstv.visMiss = 0;
+	if (sstv.state == SSTV_RX_RECEIVING)
+	{
+		flushPixel();
+		sstv.pos += (float)samples;
+		while ((sstv.state == SSTV_RX_RECEIVING) && (sstv.pos >= sstv.unitLen))
 		{
-			visSample(sstv.freqFast);
+			sstv.pos -= sstv.unitLen;
+			unitEnd();
 		}
+		sstv.seg = 0;
 	}
 }

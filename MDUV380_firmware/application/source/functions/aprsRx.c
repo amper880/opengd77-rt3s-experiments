@@ -38,6 +38,7 @@
 
 #define QUEUE_SIZE              3U   // frames waiting for the main loop (one slot always free)
 #define NO_CLOCK_RETRY_MS       1000U
+#define SSTV_GAP_MS             60U  // I2S buffers come every 20 ms: longer than this, the capture was stopped
 #define LEVEL_WINDOW_MS         1000U
 #define NOTIFICATION_MS         2500U
 #define MSG_NOTIFICATION_MS     5000U
@@ -104,6 +105,7 @@ static uint32_t dtmfSeen;          // main loop: chars already looked at (backgr
 static char dtmfSequence[17];
 static uint32_t dtmfSequenceLen;
 
+static uint32_t sstvLastBufferMs;    // IRQ: last buffer given to the SSTV decoder
 static volatile bool sstvOn = false; // SSTV replaces the APRS / DTMF / CW decoders
 static bool monitorOn = false;
 static bool backgroundOn = false;
@@ -164,6 +166,15 @@ void aprsRxProcessI2SBuffer(const int16_t *interleaved, uint32_t frames)
 
 	if (sstvOn)
 	{
+		// A beep or a prompt stops the capture for a moment, the sender does not wait
+		uint32_t now = ticksGetMillis();
+		uint32_t gap = (now - sstvLastBufferMs);
+
+		if (gap > SSTV_GAP_MS)
+		{
+			sstvRxSkip((gap * 8U) - frames); // 8 kHz
+		}
+		sstvLastBufferMs = now;
 		sstvRxProcess(interleaved, frames, 2U);
 		return;
 	}
@@ -195,6 +206,7 @@ void aprsRxSetSstv(bool on, sstvRxPixelCallback_t pixelCallback)
 			return;
 		}
 		sstvRxInit(scratch, pixelCallback);
+		sstvLastBufferMs = ticksGetMillis();
 		sstvOn = true;
 	}
 	else
